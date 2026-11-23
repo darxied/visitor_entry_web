@@ -1,0 +1,31 @@
+# Byte-compiled / optimized / Python bytecode
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Databases & local visitor data (contains personal phone numbers & hashes)
+*.db
+*.sqlite3
+visitors.db
+visitor_data.csv
+*.csv
+
+# Environment variables & secrets
+.env
+.env.*
+
+# Python Virtual Environments
+venv/
+.venv/
+env/
+ENV/
+
+# IDE & Editor settings
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS temporary files
+Thumbs.db
+.DS_Store

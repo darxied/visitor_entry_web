@@ -1,25 +1,196 @@
-
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Visitor Entry System</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=5">
 </head>
 <body>
-    <div class="container">
-        <h1>Visitor Entry Form</h1>
-        <form id="visitorForm">
-            <input type="text" id="name" placeholder="Name" required />
-            <input type="text" id="contact" placeholder="Contact" required />
-            <input type="text" id="purpose" placeholder="Purpose" required />
-            <input type="time" id="timeIn" required />
-            <input type="time" id="timeOut" required />
-            <button type="submit">Submit</button>
-        </form>
-        <p id="message"></p>
-    </div>
-    <script src="{{ url_for('static', filename='script.js') }}"></script>
+    <header class="app-header">
+        <div class="header-container">
+            <div class="brand">
+                <span class="brand-icon">🏢</span>
+                <h1>Visitor Entry System</h1>
+            </div>
+            <div class="header-actions">
+                <span class="active-badge" id="activeBadge">Currently Inside: <strong>0</strong></span>
+                <a href="/api/export" class="btn btn-secondary btn-sm" title="Download all records as CSV">
+                    📥 Export CSV
+                </a>
+                <div class="user-profile">
+                    <span class="user-greeting">👤 {{ username }}</span>
+                    <a href="/logout" class="btn btn-ghost btn-sm btn-logout" title="Log out">Logout</a>
+                </div>
+            </div>
+        </div>
+    </header>
+
+    <main class="main-container">
+        <!-- Left Column: Check-in Form -->
+        <section class="card form-card">
+            <h2>New Visitor Check-In</h2>
+            <p class="subtitle">Record visitor entry details upon arrival</p>
+
+            <form id="visitorForm">
+                <div class="form-group">
+                    <label for="name">Visitor Name <span class="required">*</span></label>
+                    <input type="text" id="name" placeholder="e.g. John Doe" required autocomplete="name" maxlength="100" />
+                </div>
+
+                <div class="form-group">
+                    <label for="contact">Contact Number <span class="required">*</span></label>
+                    <input type="tel" id="contact" placeholder="e.g. +91 9876543210" required autocomplete="tel" maxlength="25" />
+                </div>
+
+                <div class="form-group">
+                    <label for="purpose">Purpose of Visit <span class="required">*</span></label>
+                    <input type="text" id="purpose" list="purposeOptions" placeholder="e.g. Client Meeting, Delivery" required maxlength="150" />
+                    <datalist id="purposeOptions">
+                        <option value="Meeting">
+                        <option value="Interview">
+                        <option value="Delivery / Courier">
+                        <option value="Maintenance / Service">
+                        <option value="Personal Visit">
+                        <option value="Vendor / Contractor">
+                    </datalist>
+                </div>
+
+                <div class="form-group">
+                    <label>Check-In Time</label>
+                    <div class="time-12hr-group">
+                        <div class="time-inputs-box">
+                            <input type="number" id="timeHour" min="1" max="12" placeholder="HH" aria-label="Hour (1-12)" />
+                            <span class="time-colon">:</span>
+                            <input type="number" id="timeMinute" min="0" max="59" placeholder="MM" aria-label="Minutes (0-59)" />
+                            <select id="timePeriod" aria-label="AM or PM">
+                                <option value="AM">AM</option>
+                                <option value="PM">PM</option>
+                            </select>
+                        </div>
+                        <button type="button" id="setCurrentTimeBtn" class="btn btn-ghost btn-sm">Current Time</button>
+                    </div>
+                    <small class="helper-text">Leave blank to automatically record the current time.</small>
+                </div>
+
+                <button type="submit" class="btn btn-primary btn-block" id="submitBtn">
+                    Check In Visitor
+                </button>
+            </form>
+
+            <div id="message" class="message-box" style="display: none;"></div>
+        </section>
+
+        <!-- Right Column: Live Visitors & History -->
+        <section class="card table-card">
+            <div class="table-header-row">
+                <div class="tab-buttons">
+                    <button type="button" class="tab-btn active" id="tabActive" data-filter="active">
+                        Active Visitors (<span id="activeCount">0</span>)
+                    </button>
+                    <button type="button" class="tab-btn" id="tabAll" data-filter="all">
+                        All Records
+                    </button>
+                </div>
+                <div class="table-search">
+                    <input type="text" id="searchInput" placeholder="Search by name, contact, purpose..." />
+                </div>
+            </div>
+
+            <!-- Authority Range Filter -->
+            <div class="filter-panel" id="filterPanel">
+                <div class="filter-panel-header">
+                    <div class="filter-title-wrap">
+                        <span class="filter-icon">🔍</span>
+                        <strong>Authority Search: Date & Time Range</strong>
+                        <span id="activeFilterBadge" class="filter-active-pill" style="display: none;">Active</span>
+                    </div>
+                    <button type="button" id="toggleFilterBtn" class="btn btn-ghost btn-sm">Filter Range</button>
+                </div>
+                <div class="filter-panel-body" id="filterPanelBody" style="display: none;">
+                    <div class="filter-grid">
+                        <div class="filter-field">
+                            <label for="filterStartDate">From Date</label>
+                            <input type="date" id="filterStartDate" />
+                        </div>
+                        <div class="filter-field">
+                            <label for="filterEndDate">To Date</label>
+                            <input type="date" id="filterEndDate" />
+                        </div>
+                        <div class="filter-field">
+                            <label for="filterStartTime">From Time</label>
+                            <input type="time" id="filterStartTime" />
+                        </div>
+                        <div class="filter-field">
+                            <label for="filterEndTime">To Time</label>
+                            <input type="time" id="filterEndTime" />
+                        </div>
+                    </div>
+                    <div class="filter-actions">
+                        <button type="button" id="applyFilterBtn" class="btn btn-primary btn-sm">Apply Filter</button>
+                        <button type="button" id="clearFilterBtn" class="btn btn-secondary btn-sm">Reset</button>
+                        <a href="/api/export" id="exportFilteredLink" class="btn btn-ghost btn-sm">📥 Export Range to CSV</a>
+                        <span id="filterSummaryText" class="filter-summary"></span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="table-responsive">
+                <table class="visitor-table">
+                    <thead>
+                        <tr>
+                            <th>Visitor</th>
+                            <th>Contact</th>
+                            <th>Purpose</th>
+                            <th>Date</th>
+                            <th>Check-In</th>
+                            <th>Check-Out</th>
+                            <th>Status</th>
+                            <th>Action</th>
+                        </tr>
+                    </thead>
+                    <tbody id="visitorsTableBody">
+                        <tr>
+                            <td colspan="8" class="text-center">Loading visitors...</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <!-- Pagination Bar -->
+            <div id="paginationContainer" class="pagination-container" style="display: none;">
+                <div class="pagination-info" id="paginationInfo">
+                    Showing 1–10 of 377 records
+                </div>
+                <div class="pagination-controls">
+                    <div class="pagination-size">
+                        <label for="pageSizeSelect">Rows:</label>
+                        <select id="pageSizeSelect" class="page-size-select">
+                            <option value="10" selected>10</option>
+                            <option value="25">25</option>
+                            <option value="50">50</option>
+                            <option value="100">100</option>
+                        </select>
+                    </div>
+                    <div class="pagination-nav">
+                        <button type="button" class="btn btn-ghost btn-sm" id="prevPageBtn" title="Previous page">&larr; Prev</button>
+                        <span class="page-current" id="pageIndicator">Page 1 of 38</span>
+                        <button type="button" class="btn btn-ghost btn-sm" id="nextPageBtn" title="Next page">Next &rarr;</button>
+                    </div>
+                </div>
+            </div>
+
+            <div id="emptyState" class="empty-state" style="display: none;">
+                <span class="empty-icon">👥</span>
+                <p id="emptyStateText">No active visitors currently inside.</p>
+            </div>
+        </section>
+    </main>
+
+    <footer class="app-footer">
+        <p>Visitor Entry System</p>
+    </footer>
+
+    <script src="{{ url_for('static', filename='script.js') }}?v=5"></script>
 </body>
 </html>
