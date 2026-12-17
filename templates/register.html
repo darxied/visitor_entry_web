@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Create Account &bull; Visitor Entry System</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=7">
+</head>
+<body class="login-body">
+    <div class="login-wrapper">
+        <div class="card login-card">
+            <div class="login-header">
+                <span class="login-icon">🏢</span>
+                <h1>Create Your Workspace</h1>
+                <p class="subtitle">Get your own private visitor log &amp; dashboard</p>
+            </div>
+
+            {% if error %}
+            <div class="message-box error" style="display: block; margin-bottom: 16px;">
+                {{ error }}
+            </div>
+            {% endif %}
+
+            <form action="/register" method="POST" class="login-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
+                {% if invite_required %}
+                <div class="form-group">
+                    <label for="invite_code">Invite Code <span class="required">*</span></label>
+                    <input type="text" id="invite_code" name="invite_code" placeholder="Enter invite code" required autocomplete="off" />
+                </div>
+                {% endif %}
+                <div class="form-group">
+                    <label for="username">Username <span class="required">*</span></label>
+                    <input type="text" id="username" name="username" placeholder="e.g. rahul_office" required minlength="3" maxlength="30" autofocus autocomplete="username" />
+                    <small class="helper-text">3–30 characters (letters, numbers, _ or -)</small>
+                </div>
+
+                <div class="form-group">
+                    <label for="workspace_name">Organization / Office Name</label>
+                    <input type="text" id="workspace_name" name="workspace_name" placeholder="e.g. Sunrise Office, Main Gate" maxlength="60" />
+                    <small class="helper-text">Displayed on your private dashboard header</small>
+                </div>
+
+                <div class="form-group">
+                    <label for="password">Password <span class="required">*</span></label>
+                    <input type="password" id="password" name="password" placeholder="At least 6 characters" required minlength="6" autocomplete="new-password" />
+                </div>
+
+                <div class="form-group">
+                    <label for="confirm_password">Confirm Password <span class="required">*</span></label>
+                    <input type="password" id="confirm_password" name="confirm_password" placeholder="Re-enter password" required minlength="6" autocomplete="new-password" />
+                </div>
+
+                <button type="submit" class="btn btn-primary btn-block login-btn">
+                    Create Account
+                </button>
+            </form>
+
+            <div class="login-footer-hint">
+                <p>Already have an account? <a href="/login" class="auth-link">Sign in here</a></p>
+            </div>
+        </div>
+    </div>
+</body>
+</html>

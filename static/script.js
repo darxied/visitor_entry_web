@@ -255,6 +255,11 @@ function formatTo12Hour(timeStr) {
     return timeStr;
 }
 
+function getCsrfToken() {
+    const meta = document.querySelector('meta[name="csrf-token"]');
+    return meta ? meta.getAttribute('content') : '';
+}
+
 // Check In Form Submit Handler
 visitorForm.addEventListener('submit', async function (e) {
     e.preventDefault();
@@ -314,7 +319,10 @@ visitorForm.addEventListener('submit', async function (e) {
     try {
         const response = await fetch('/api/checkin', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRF-Token': getCsrfToken()
+            },
             body: JSON.stringify(payload)
         });
 
@@ -356,7 +364,10 @@ async function handleCheckOut(visitorId, visitorName) {
 
     try {
         const response = await fetch(`/api/checkout/${visitorId}`, {
-            method: 'POST'
+            method: 'POST',
+            headers: {
+                'X-CSRF-Token': getCsrfToken()
+            }
         });
 
         const result = await response.json();
@@ -483,6 +494,72 @@ clearFilterBtn.addEventListener('click', () => {
     currentPage = 1;
     loadVisitors();
 });
+
+// Change Password Modal Logic
+const pwdModal = document.getElementById('pwdModal');
+const openPwdModalBtn = document.getElementById('openPwdModalBtn');
+const closePwdModalBtn = document.getElementById('closePwdModalBtn');
+const cancelPwdModalBtn = document.getElementById('cancelPwdModalBtn');
+const changePwdForm = document.getElementById('changePwdForm');
+const pwdMessage = document.getElementById('pwdMessage');
+const savePwdBtn = document.getElementById('savePwdBtn');
+
+function closePwdModal() {
+    if (!pwdModal) return;
+    pwdModal.style.display = 'none';
+    changePwdForm.reset();
+    pwdMessage.style.display = 'none';
+}
+
+if (openPwdModalBtn && pwdModal) {
+    openPwdModalBtn.addEventListener('click', () => {
+        pwdModal.style.display = 'flex';
+        document.getElementById('currentPassword').focus();
+    });
+    closePwdModalBtn.addEventListener('click', closePwdModal);
+    cancelPwdModalBtn.addEventListener('click', closePwdModal);
+    pwdModal.addEventListener('click', (e) => {
+        if (e.target === pwdModal) closePwdModal();
+    });
+
+    changePwdForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        savePwdBtn.disabled = true;
+        savePwdBtn.textContent = 'Updating...';
+
+        const payload = {
+            currentPassword: document.getElementById('currentPassword').value,
+            newPassword: document.getElementById('newPassword').value,
+            confirmPassword: document.getElementById('confirmNewPassword').value
+        };
+
+        try {
+            const response = await fetch('/api/change-password', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-Token': getCsrfToken()
+                },
+                body: JSON.stringify(payload)
+            });
+            const result = await response.json();
+            pwdMessage.textContent = result.message;
+            pwdMessage.className = `message-box ${response.ok && result.status === 'success' ? 'success' : 'error'}`;
+            pwdMessage.style.display = 'block';
+
+            if (response.ok && result.status === 'success') {
+                setTimeout(closePwdModal, 1200);
+            }
+        } catch (err) {
+            pwdMessage.textContent = 'Unable to connect to server.';
+            pwdMessage.className = 'message-box error';
+            pwdMessage.style.display = 'block';
+        } finally {
+            savePwdBtn.disabled = false;
+            savePwdBtn.textContent = 'Update Password';
+        }
+    });
+}
 
 // Periodic auto-refresh every 30 seconds for live accuracy
 setInterval(loadVisitors, 30000);

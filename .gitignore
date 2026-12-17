@@ -13,6 +13,7 @@ visitor_data.csv
 # Environment variables & secrets
 .env
 .env.*
+.secret_key
 
 # Python Virtual Environments
 venv/

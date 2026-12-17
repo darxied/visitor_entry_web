@@ -4,15 +4,157 @@ import csv
 import io
 from datetime import datetime
 import os
+import time
+import hmac
+import secrets
 from functools import wraps
 from werkzeug.security import generate_password_hash, check_password_hash
 
-app = Flask(__name__)
-# Secret key used to securely sign session cookies
-app.secret_key = os.environ.get('SECRET_KEY', 'visitor-entry-system-secret-key-2026')
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(BASE_DIR, 'visitors.db')
 LEGACY_CSV_PATH = os.path.join(BASE_DIR, 'visitor_data.csv')
+SECRET_FILE_PATH = os.path.join(BASE_DIR, '.secret_key')
+
+MAX_USERS = 200
+MAX_VISITORS_PER_USER = 1000
+LOGIN_MAX_ATTEMPTS = 5
+LOGIN_WINDOW_SECONDS = 600
+LOGIN_LOCKOUT_SECONDS = 300
+REGISTER_MAX_ATTEMPTS = 5
+REGISTER_WINDOW_SECONDS = 3600
+
+def load_or_create_secret_key():
+    env_key = os.environ.get('SECRET_KEY')
+    if env_key:
+        return env_key
+    if os.path.exists(SECRET_FILE_PATH):
+        try:
+            with open(SECRET_FILE_PATH, 'r', encoding='utf-8') as f:
+                key = f.read().strip()
+                if key:
+                    return key
+        except OSError:
+            pass
+    new_key = secrets.token_hex(32)
+    try:
+        with open(SECRET_FILE_PATH, 'w', encoding='utf-8') as f:
+            f.write(new_key)
+        try:
+            os.chmod(SECRET_FILE_PATH, 0o600)
+        except OSError:
+            pass
+    except OSError:
+        pass
+    return new_key
+
+app = Flask(__name__)
+app.secret_key = load_or_create_secret_key()
+app.config['SESSION_COOKIE_HTTPONLY'] = True
+app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+if os.environ.get('PYTHONANYWHERE_DOMAIN') or os.environ.get('FORCE_HTTPS'):
+    app.config['SESSION_COOKIE_SECURE'] = True
+
+# ---------------------------------------------------------------------------
+# SECURITY HELPERS (CSRF, RATE LIMITING, CSV SANITIZATION, HEADERS)
+# ---------------------------------------------------------------------------
+def get_csrf_token():
+    if 'csrf_token' not in session:
+        session['csrf_token'] = secrets.token_urlsafe(32)
+    return session['csrf_token']
+
+@app.context_processor
+def inject_security_context():
+    return {
+        'csrf_token': get_csrf_token(),
+        'invite_required': bool(os.environ.get('INVITE_CODE'))
+    }
+
+def is_valid_csrf(provided_token):
+    expected = session.get('csrf_token')
+    if not expected or not provided_token:
+        return False
+    return hmac.compare_digest(str(expected), str(provided_token))
+
+def get_client_ip():
+    forwarded = request.headers.get('X-Forwarded-For', '')
+    if forwarded:
+        return forwarded.split(',')[0].strip()
+    return request.remote_addr or 'unknown'
+
+def sanitize_csv_cell(value):
+    if value is None:
+        return ''
+    text = str(value)
+    if text and text[0] in ('=', '+', '-', '@', '\t', '\r'):
+        return "'" + text
+    return text
+
+@app.after_request
+def apply_security_headers(response):
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    response.headers['X-Frame-Options'] = 'DENY'
+    response.headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
+    return response
+
+def check_rate_limit(key, max_attempts, window_seconds):
+    """Return remaining lockout seconds if blocked, else 0."""
+    now = time.time()
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('SELECT attempts, window_start, locked_until FROM rate_limits WHERE key = ?', (key,))
+    row = cursor.fetchone()
+    if row:
+        if row['locked_until'] and row['locked_until'] > now:
+            remaining = int(row['locked_until'] - now) + 1
+            conn.close()
+            return remaining
+        if (now - row['window_start']) <= window_seconds and row['attempts'] >= max_attempts:
+            remaining = int((row['window_start'] + window_seconds) - now) + 1
+            conn.close()
+            return remaining
+    conn.close()
+    return 0
+
+def record_rate_limit_attempt(key, max_attempts, window_seconds, lockout_seconds):
+    now = time.time()
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('SELECT attempts, window_start FROM rate_limits WHERE key = ?', (key,))
+    row = cursor.fetchone()
+    if not row or (now - row['window_start']) > window_seconds:
+        attempts = 1
+        window_start = now
+    else:
+        attempts = row['attempts'] + 1
+        window_start = row['window_start']
+
+    locked_until = (now + lockout_seconds) if attempts >= max_attempts else 0
+    cursor.execute('''
+        INSERT INTO rate_limits (key, attempts, window_start, locked_until)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(key) DO UPDATE SET
+            attempts = excluded.attempts,
+            window_start = excluded.window_start,
+            locked_until = excluded.locked_until
+    ''', (key, attempts, window_start, locked_until))
+    conn.commit()
+    conn.close()
+
+def clear_rate_limit(key):
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('DELETE FROM rate_limits WHERE key = ?', (key,))
+    conn.commit()
+    conn.close()
+
+def api_csrf_required(f):
+    @wraps(f)
+    def decorated(*args, **kwargs):
+        token = request.headers.get('X-CSRF-Token') or (request.get_json(silent=True) or {}).get('csrf_token')
+        if not is_valid_csrf(token):
+            return jsonify({'status': 'error', 'message': 'Invalid or missing CSRF token. Please refresh the page.'}), 403
+        return f(*args, **kwargs)
+    return decorated
 
 # ---------------------------------------------------------------------------
 # LOGIN REQUIRED DECORATOR
@@ -69,12 +211,12 @@ def time_to_minutes(time_str):
             pass
     return None
 
-def query_visitors(filter_type='all', start_date=None, end_date=None, start_time=None, end_time=None):
+def query_visitors(user_id, filter_type='all', start_date=None, end_date=None, start_time=None, end_time=None):
     conn = get_db()
     cursor = conn.cursor()
 
-    conditions = []
-    params = []
+    conditions = ["user_id = ?"]
+    params = [user_id]
 
     if filter_type == 'active':
         conditions.append("status = 'IN'")
@@ -125,6 +267,7 @@ def init_db():
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS visitors (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER NOT NULL DEFAULT 1,
             name TEXT NOT NULL,
             contact TEXT NOT NULL,
             purpose TEXT NOT NULL,
@@ -136,14 +279,41 @@ def init_db():
     ''')
     conn.commit()
 
-    # Create users table for authentication
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS users (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             username TEXT UNIQUE NOT NULL,
             password_hash TEXT NOT NULL,
+            workspace_name TEXT DEFAULT 'Main Office',
             role TEXT DEFAULT 'admin',
             created_at TEXT NOT NULL
+        )
+    ''')
+    conn.commit()
+
+    # Safely add workspace_name column if upgrading an existing users table
+    cursor.execute("PRAGMA table_info(users)")
+    user_cols = [col[1] for col in cursor.fetchall()]
+    if 'workspace_name' not in user_cols:
+        cursor.execute("ALTER TABLE users ADD COLUMN workspace_name TEXT DEFAULT 'Main Office'")
+        conn.commit()
+
+    # Safely add user_id column if upgrading an existing visitors table (assign existing rows to admin user 1)
+    cursor.execute("PRAGMA table_info(visitors)")
+    visitor_cols = [col[1] for col in cursor.fetchall()]
+    if 'user_id' not in visitor_cols:
+        cursor.execute("ALTER TABLE visitors ADD COLUMN user_id INTEGER NOT NULL DEFAULT 1")
+        conn.commit()
+
+    cursor.execute("CREATE INDEX IF NOT EXISTS idx_visitors_user_id ON visitors(user_id)")
+    conn.commit()
+
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS rate_limits (
+            key TEXT PRIMARY KEY,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            window_start REAL NOT NULL,
+            locked_until REAL NOT NULL DEFAULT 0
         )
     ''')
     conn.commit()
@@ -153,8 +323,8 @@ def init_db():
     if cursor.fetchone()[0] == 0:
         default_pwd_hash = generate_password_hash('admin123')
         cursor.execute('''
-            INSERT INTO users (username, password_hash, role, created_at)
-            VALUES (?, ?, 'admin', ?)
+            INSERT INTO users (username, password_hash, workspace_name, role, created_at)
+            VALUES (?, ?, 'Main Office', 'admin', ?)
         ''', ('admin', default_pwd_hash, datetime.now().strftime('%Y-%m-%d %H:%M:%S')))
         conn.commit()
 
@@ -168,8 +338,8 @@ def init_db():
                 for row in reader:
                     status = 'OUT' if row.get('Time Out') else 'IN'
                     cursor.execute('''
-                        INSERT INTO visitors (name, contact, purpose, date, time_in, time_out, status)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        INSERT INTO visitors (user_id, name, contact, purpose, date, time_in, time_out, status)
+                        VALUES (1, ?, ?, ?, ?, ?, ?, ?)
                     ''', (
                         row.get('Name', '').strip(),
                         row.get('Contact', '').strip(),
@@ -197,28 +367,153 @@ def login():
     error_message = None
 
     if request.method == 'POST':
+        if not is_valid_csrf(request.form.get('csrf_token')):
+            return render_template('login.html', error='Session expired or invalid request. Please try again.'), 403
+
         username = (request.form.get('username') or '').strip()
         password = (request.form.get('password') or '').strip()
+        limit_key = f"login:{get_client_ip()}:{username.lower()}"
+
+        lock_remaining = check_rate_limit(limit_key, LOGIN_MAX_ATTEMPTS, LOGIN_WINDOW_SECONDS)
+        if lock_remaining > 0:
+            minutes = max(1, (lock_remaining + 59) // 60)
+            error_message = f'Too many failed login attempts. Please wait ~{minutes} minute(s) and try again.'
+            return render_template('login.html', error=error_message), 429
 
         if not username or not password:
             error_message = 'Please enter both username and password.'
         else:
             conn = get_db()
             cursor = conn.cursor()
-            cursor.execute('SELECT id, username, password_hash, role FROM users WHERE username = ?', (username,))
+            cursor.execute(
+                'SELECT id, username, password_hash, workspace_name, role FROM users WHERE LOWER(username) = LOWER(?)',
+                (username,)
+            )
             user = cursor.fetchone()
             conn.close()
 
             # Verify username exists and password matches hashed password
             if user and check_password_hash(user['password_hash'], password):
+                clear_rate_limit(limit_key)
+                csrf_val = session.get('csrf_token')
+                session.clear()
+                session['csrf_token'] = csrf_val or secrets.token_urlsafe(32)
                 session['user_id'] = user['id']
                 session['username'] = user['username']
+                session['workspace_name'] = user['workspace_name'] or f"{user['username']}'s Workspace"
                 session['role'] = user['role']
                 return redirect(url_for('index'))
             else:
+                record_rate_limit_attempt(limit_key, LOGIN_MAX_ATTEMPTS, LOGIN_WINDOW_SECONDS, LOGIN_LOCKOUT_SECONDS)
                 error_message = 'Invalid username or password. Please try again.'
 
     return render_template('login.html', error=error_message)
+
+@app.route('/register', methods=['GET', 'POST'])
+def register():
+    if 'user_id' in session:
+        return redirect(url_for('index'))
+
+    error_message = None
+
+    if request.method == 'POST':
+        if not is_valid_csrf(request.form.get('csrf_token')):
+            return render_template('register.html', error='Session expired or invalid request. Please try again.'), 403
+
+        limit_key = f"register:{get_client_ip()}"
+        lock_remaining = check_rate_limit(limit_key, REGISTER_MAX_ATTEMPTS, REGISTER_WINDOW_SECONDS)
+        if lock_remaining > 0:
+            minutes = max(1, (lock_remaining + 59) // 60)
+            return render_template('register.html', error=f'Registration limit reached. Try again in ~{minutes} minute(s).'), 429
+
+        required_invite = os.environ.get('INVITE_CODE')
+        provided_invite = (request.form.get('invite_code') or '').strip()
+        if required_invite and not hmac.compare_digest(provided_invite, required_invite):
+            return render_template('register.html', error='Invalid invite code.')
+
+        username = (request.form.get('username') or '').strip()
+        workspace_name = (request.form.get('workspace_name') or '').strip()
+        password = (request.form.get('password') or '').strip()
+        confirm_password = (request.form.get('confirm_password') or '').strip()
+
+        if not username or not password:
+            error_message = 'Username and password are required.'
+        elif len(username) < 3 or len(username) > 30:
+            error_message = 'Username must be between 3 and 30 characters.'
+        elif not username.replace('_', '').replace('-', '').isalnum():
+            error_message = 'Username may only contain letters, numbers, underscores, or hyphens.'
+        elif len(workspace_name) > 60:
+            error_message = 'Organization / Workspace name cannot exceed 60 characters.'
+        elif len(password) < 6 or len(password) > 128:
+            error_message = 'Password must be between 6 and 128 characters.'
+        elif password != confirm_password:
+            error_message = 'Passwords do not match.'
+        else:
+            final_workspace = workspace_name or f"{username}'s Workspace"
+            conn = get_db()
+            cursor = conn.cursor()
+            cursor.execute('SELECT COUNT(*) FROM users')
+            total_users = cursor.fetchone()[0]
+            if total_users >= MAX_USERS:
+                conn.close()
+                error_message = 'Maximum account capacity reached on this server.'
+                return render_template('register.html', error=error_message), 403
+
+            cursor.execute('SELECT id FROM users WHERE LOWER(username) = LOWER(?)', (username,))
+            if cursor.fetchone():
+                conn.close()
+                error_message = 'That username is already taken. Please choose another.'
+            else:
+                pwd_hash = generate_password_hash(password)
+                cursor.execute('''
+                    INSERT INTO users (username, password_hash, workspace_name, role, created_at)
+                    VALUES (?, ?, ?, 'user', ?)
+                ''', (username, pwd_hash, final_workspace, datetime.now().strftime('%Y-%m-%d %H:%M:%S')))
+                conn.commit()
+                new_user_id = cursor.lastrowid
+                conn.close()
+
+                record_rate_limit_attempt(limit_key, REGISTER_MAX_ATTEMPTS, REGISTER_WINDOW_SECONDS, REGISTER_WINDOW_SECONDS)
+                csrf_val = session.get('csrf_token')
+                session.clear()
+                session['csrf_token'] = csrf_val or secrets.token_urlsafe(32)
+                session['user_id'] = new_user_id
+                session['username'] = username
+                session['workspace_name'] = final_workspace
+                session['role'] = 'user'
+                return redirect(url_for('index'))
+
+    return render_template('register.html', error=error_message)
+
+@app.route('/api/change-password', methods=['POST'])
+@login_required
+@api_csrf_required
+def change_password():
+    data = request.get_json(silent=True) or {}
+    current_password = (data.get('currentPassword') or '').strip()
+    new_password = (data.get('newPassword') or '').strip()
+    confirm_password = (data.get('confirmPassword') or '').strip()
+
+    if not current_password or not new_password or not confirm_password:
+        return jsonify({'status': 'error', 'message': 'All password fields are required.'}), 400
+    if len(new_password) < 6 or len(new_password) > 128:
+        return jsonify({'status': 'error', 'message': 'New password must be between 6 and 128 characters.'}), 400
+    if new_password != confirm_password:
+        return jsonify({'status': 'error', 'message': 'New passwords do not match.'}), 400
+
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute('SELECT password_hash FROM users WHERE id = ?', (session['user_id'],))
+    user = cursor.fetchone()
+    if not user or not check_password_hash(user['password_hash'], current_password):
+        conn.close()
+        return jsonify({'status': 'error', 'message': 'Current password is incorrect.'}), 400
+
+    new_hash = generate_password_hash(new_password)
+    cursor.execute('UPDATE users SET password_hash = ? WHERE id = ?', (new_hash, session['user_id']))
+    conn.commit()
+    conn.close()
+    return jsonify({'status': 'success', 'message': 'Password updated successfully!'})
 
 @app.route('/logout')
 def logout():
@@ -228,13 +523,18 @@ def logout():
 @app.route('/')
 @login_required
 def index():
-    return render_template('index.html', username=session.get('username', 'Admin'))
+    return render_template(
+        'index.html',
+        username=session.get('username', 'Admin'),
+        workspace_name=session.get('workspace_name', 'Main Office')
+    )
 
 @app.route('/api/checkin', methods=['POST'])
 @app.route('/submit', methods=['POST'])
 @login_required
+@api_csrf_required
 def checkin():
-    data = request.json or {}
+    data = request.get_json(silent=True) or {}
     name = (data.get('name') or '').strip()
     contact = (data.get('contact') or '').strip()
     purpose = (data.get('purpose') or '').strip()
@@ -254,12 +554,18 @@ def checkin():
     date_str = now.strftime('%Y-%m-%d')
     time_in = format_to_12hr(data.get('timeIn')) or now.strftime('%I:%M %p')
 
+    user_id = session['user_id']
     conn = get_db()
     cursor = conn.cursor()
+    cursor.execute('SELECT COUNT(*) FROM visitors WHERE user_id = ?', (user_id,))
+    if cursor.fetchone()[0] >= MAX_VISITORS_PER_USER:
+        conn.close()
+        return jsonify({'status': 'error', 'message': f'Visitor storage quota ({MAX_VISITORS_PER_USER}) reached for this workspace.'}), 400
+
     cursor.execute('''
-        INSERT INTO visitors (name, contact, purpose, date, time_in, time_out, status)
-        VALUES (?, ?, ?, ?, ?, NULL, 'IN')
-    ''', (name, contact, purpose, date_str, time_in))
+        INSERT INTO visitors (user_id, name, contact, purpose, date, time_in, time_out, status)
+        VALUES (?, ?, ?, ?, ?, ?, NULL, 'IN')
+    ''', (user_id, name, contact, purpose, date_str, time_in))
     conn.commit()
     visitor_id = cursor.lastrowid
     conn.close()
@@ -281,6 +587,7 @@ def get_visitors():
     end_time = request.args.get('end_time')
 
     visitors = query_visitors(
+        user_id=session['user_id'],
         filter_type=filter_type,
         start_date=start_date,
         end_date=end_date,
@@ -292,13 +599,18 @@ def get_visitors():
 
 @app.route('/api/checkout/<int:visitor_id>', methods=['POST'])
 @login_required
+@api_csrf_required
 def checkout(visitor_id):
     now = datetime.now()
     time_out = now.strftime('%I:%M %p')
+    user_id = session['user_id']
 
     conn = get_db()
     cursor = conn.cursor()
-    cursor.execute("SELECT id, name, status FROM visitors WHERE id = ?", (visitor_id,))
+    cursor.execute(
+        "SELECT id, name, status FROM visitors WHERE id = ? AND user_id = ?",
+        (visitor_id, user_id)
+    )
     visitor = cursor.fetchone()
 
     if not visitor:
@@ -312,8 +624,8 @@ def checkout(visitor_id):
     cursor.execute('''
         UPDATE visitors
         SET time_out = ?, status = 'OUT'
-        WHERE id = ?
-    ''', (time_out, visitor_id))
+        WHERE id = ? AND user_id = ?
+    ''', (time_out, visitor_id, user_id))
     conn.commit()
     conn.close()
 
@@ -333,6 +645,7 @@ def export_csv():
     end_time = request.args.get('end_time')
 
     visitors = query_visitors(
+        user_id=session['user_id'],
         filter_type=filter_type,
         start_date=start_date,
         end_date=end_date,
@@ -346,13 +659,13 @@ def export_csv():
     for r in visitors:
         writer.writerow([
             r['id'],
-            r['name'],
-            r['contact'],
-            r['purpose'],
-            r['date'],
-            r['time_in'],
-            r['time_out'] or '',
-            r['status']
+            sanitize_csv_cell(r['name']),
+            sanitize_csv_cell(r['contact']),
+            sanitize_csv_cell(r['purpose']),
+            sanitize_csv_cell(r['date']),
+            sanitize_csv_cell(r['time_in']),
+            sanitize_csv_cell(r['time_out'] or ''),
+            sanitize_csv_cell(r['status'])
         ])
 
     filename = "visitors_export.csv"

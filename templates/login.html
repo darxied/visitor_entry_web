@@ -4,7 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Login &bull; Visitor Entry System</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=4">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=7">
 </head>
 <body class="login-body">
     <div class="login-wrapper">
@@ -22,6 +22,7 @@
             {% endif %}
 
             <form action="/login" method="POST" class="login-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
                 <div class="form-group">
                     <label for="username">Username</label>
                     <input type="text" id="username" name="username" placeholder="e.g. admin" required autofocus autocomplete="username" />
@@ -38,7 +39,7 @@
             </form>
 
             <div class="login-footer-hint">
-                <p>Default credentials: <code>admin</code> / <code>admin123</code></p>
+                <p>New to Visitor Entry System? <a href="/register" class="auth-link">Create an account</a></p>
             </div>
         </div>
     </div>

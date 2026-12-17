@@ -3,15 +3,19 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="{{ csrf_token }}">
     <title>Visitor Entry System</title>
-    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=5">
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}?v=7">
 </head>
 <body>
     <header class="app-header">
         <div class="header-container">
             <div class="brand">
                 <span class="brand-icon">🏢</span>
-                <h1>Visitor Entry System</h1>
+                <div>
+                    <h1>Visitor Entry System</h1>
+                    <span class="workspace-badge">{{ workspace_name }}</span>
+                </div>
             </div>
             <div class="header-actions">
                 <span class="active-badge" id="activeBadge">Currently Inside: <strong>0</strong></span>
@@ -20,6 +24,7 @@
                 </a>
                 <div class="user-profile">
                     <span class="user-greeting">👤 {{ username }}</span>
+                    <button type="button" id="openPwdModalBtn" class="btn btn-ghost btn-sm btn-pwd" title="Change Password">🔑 Password</button>
                     <a href="/logout" class="btn btn-ghost btn-sm btn-logout" title="Log out">Logout</a>
                 </div>
             </div>
@@ -187,10 +192,39 @@
         </section>
     </main>
 
+    <!-- Change Password Modal -->
+    <div id="pwdModal" class="modal-backdrop" style="display: none;">
+        <div class="card modal-card" role="dialog" aria-modal="true" aria-labelledby="pwdModalTitle">
+            <div class="modal-header">
+                <h2 id="pwdModalTitle">Change Password</h2>
+                <button type="button" id="closePwdModalBtn" class="modal-close" aria-label="Close">&times;</button>
+            </div>
+            <form id="changePwdForm">
+                <div class="form-group">
+                    <label for="currentPassword">Current Password <span class="required">*</span></label>
+                    <input type="password" id="currentPassword" required autocomplete="current-password" />
+                </div>
+                <div class="form-group">
+                    <label for="newPassword">New Password <span class="required">*</span></label>
+                    <input type="password" id="newPassword" minlength="6" maxlength="128" placeholder="At least 6 characters" required autocomplete="new-password" />
+                </div>
+                <div class="form-group">
+                    <label for="confirmNewPassword">Confirm New Password <span class="required">*</span></label>
+                    <input type="password" id="confirmNewPassword" minlength="6" maxlength="128" required autocomplete="new-password" />
+                </div>
+                <div id="pwdMessage" class="message-box" style="display: none; margin-bottom: 12px;"></div>
+                <div class="modal-actions">
+                    <button type="button" id="cancelPwdModalBtn" class="btn btn-secondary">Cancel</button>
+                    <button type="submit" id="savePwdBtn" class="btn btn-primary">Update Password</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <footer class="app-footer">
         <p>Visitor Entry System</p>
     </footer>
 
-    <script src="{{ url_for('static', filename='script.js') }}?v=5"></script>
+    <script src="{{ url_for('static', filename='script.js') }}?v=7"></script>
 </body>
 </html>

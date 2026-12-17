@@ -26,10 +26,11 @@ A full-stack visitor management web application designed for reception desks, re
   - Eliminates file-locking conflicts and data corruption risks associated with plain CSV writes.
   - One-click **Export CSV** button in the navigation header to download complete historical archives.
 
-- **Security & Access Control**
-  - Session-based admin authentication guarding dashboard pages and APIs.
-  - Password hashing using Werkzeug (`generate_password_hash` / `check_password_hash`).
-  - Input length and payload validation guards against spam and malformed requests.
+- **Security & Multi-User Workspaces**
+  - Session-based authentication guarding dashboard pages and APIs, plus self-service account registration (`/register`) with optional `INVITE_CODE` gating.
+  - Strict per-user data isolation: each account operates inside its own private workspace and can only view, check out, and export its own visitor logs.
+  - In-app **Change Password** dialog (`POST /api/change-password`) and hashed credentials (`generate_password_hash` / `check_password_hash`).
+  - CSRF token verification across forms and POST APIs, brute-force login rate limiting, anti-spam quotas, security headers, and CSV formula injection sanitization.
   - SQL injection protection via parameterized database queries.
 
 ---
@@ -98,9 +99,9 @@ visitor_entry_web/
    ```text
    http://127.0.0.1:5000
    ```
-   Log in with the default administrator credentials:
+   Log in with the default administrator credentials (or click **Create an account** to set up a separate private workspace):
    - **Username**: `admin`
-   - **Password**: `admin123`
+   - **Password**: `admin123` *(change this immediately via the **🔑 Password** button after logging in)*
 
 ---
 
