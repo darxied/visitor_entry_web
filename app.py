@@ -10,7 +10,9 @@ from werkzeug.security import generate_password_hash, check_password_hash
 app = Flask(__name__)
 # Secret key used to securely sign session cookies
 app.secret_key = os.environ.get('SECRET_KEY', 'visitor-entry-system-secret-key-2026')
-DB_PATH = 'visitors.db'
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.path.join(BASE_DIR, 'visitors.db')
+LEGACY_CSV_PATH = os.path.join(BASE_DIR, 'visitor_data.csv')
 
 # ---------------------------------------------------------------------------
 # LOGIN REQUIRED DECORATOR
@@ -159,9 +161,9 @@ def init_db():
     # Migrate legacy visitor_data.csv rows if SQLite table is empty
     cursor.execute('SELECT COUNT(*) FROM visitors')
     count = cursor.fetchone()[0]
-    if count == 0 and os.path.exists('visitor_data.csv'):
+    if count == 0 and os.path.exists(LEGACY_CSV_PATH):
         try:
-            with open('visitor_data.csv', 'r', newline='', encoding='utf-8') as f:
+            with open(LEGACY_CSV_PATH, 'r', newline='', encoding='utf-8') as f:
                 reader = csv.DictReader(f)
                 for row in reader:
                     status = 'OUT' if row.get('Time Out') else 'IN'
